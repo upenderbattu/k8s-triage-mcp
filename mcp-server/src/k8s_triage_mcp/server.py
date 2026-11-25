@@ -27,6 +27,10 @@ from mcp.types import ToolAnnotations
 
 from .analysis import diagnose_service, summarize_events, summarize_pod
 
+# The kubelet sometimes answers HTTP 200 with this text instead of logs (e.g. the
+# previous container instance is being rotated or was just garbage-collected).
+KUBELET_LOG_ERROR_PREFIX = "unable to retrieve container logs"
+
 MAX_LOG_LINES = 200
 MAX_LOG_BYTES = 64 * 1024
 REQUEST_TIMEOUT_S = 15
@@ -176,19 +180,26 @@ def get_logs(
 
     note = None
     used_previous = previous
+    unavailable = False
     try:
         text = read(previous)
+        unavailable = previous and (text or "").lstrip().startswith(KUBELET_LOG_ERROR_PREFIX)
     except ApiException as exc:
-        if previous and exc.status in (400, 404):
-            # Previous instance already garbage-collected: fall back to current.
-            try:
-                text = read(False)
-            except ApiException as exc2:
-                raise _api_error(exc2, f"read logs of {namespace}/{pod}") from exc2
-            used_previous = False
-            note = "Previous container logs were unavailable; returned the current container's logs."
-        else:
+        if not (previous and exc.status in (400, 404)):
             raise _api_error(exc, f"read logs of {namespace}/{pod}") from exc
+        unavailable = True
+
+    if unavailable:
+        # Previous instance gone or mid-rotation: fall back to the current one.
+        try:
+            text = read(False)
+        except ApiException as exc2:
+            raise _api_error(exc2, f"read logs of {namespace}/{pod}") from exc2
+        used_previous = False
+        note = "Previous container logs were unavailable; returned the current container's logs."
+    if (text or "").lstrip().startswith(KUBELET_LOG_ERROR_PREFIX):
+        note = "The kubelet could not return logs for this container right now; retry in a few seconds."
+        text = ""
 
     lines = (text or "").splitlines()
     return {

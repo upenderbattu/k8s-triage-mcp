@@ -37,11 +37,18 @@ def _iso(ts: datetime | None) -> str | None:
     return ts.isoformat() if ts else None
 
 
+def _completed_ok(state: Any) -> bool:
+    t = state.terminated if state else None
+    return bool(t and t.exit_code == 0)
+
+
 def _container_problems(statuses: list[Any] | None, kind: str) -> list[dict[str, Any]]:
     problems: list[dict[str, Any]] = []
     for cs in statuses or []:
         entry: dict[str, Any] = {"container": cs.name, "kind": kind}
         state = cs.state
+        if kind == "init" and _completed_ok(state) and not cs.restart_count:
+            continue  # init containers are supposed to run once and exit 0
         last = cs.last_state.terminated if cs.last_state else None
 
         if state and state.waiting and state.waiting.reason:

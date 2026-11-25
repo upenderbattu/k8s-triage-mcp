@@ -152,3 +152,25 @@ def test_healthy_service_has_no_note():
                            [pod(name="catalog-1", labels={"app": "catalog"})])
     assert out["ready_endpoints"] == ["10.0.0.1"]
     assert "note" not in out
+
+
+def test_init_container_completed_ok_is_not_a_problem():
+    init_ok = k.V1ContainerStatus(
+        name="init-config", image="img", image_id="", ready=False, restart_count=0,
+        state=k.V1ContainerState(terminated=k.V1ContainerStateTerminated(reason="Completed", exit_code=0)),
+    )
+    p = pod(statuses=[cstatus(ready=True, running=True)])
+    p.status.init_container_statuses = [init_ok]
+    assert summarize_pod(p) is None
+
+
+def test_failed_init_container_is_a_problem():
+    init_bad = k.V1ContainerStatus(
+        name="migrate", image="img", image_id="", ready=False, restart_count=2,
+        state=k.V1ContainerState(waiting=k.V1ContainerStateWaiting(reason="CrashLoopBackOff")),
+        last_state=k.V1ContainerState(terminated=k.V1ContainerStateTerminated(reason="Error", exit_code=1)),
+    )
+    p = pod(phase="Pending", ready=False)
+    p.status.init_container_statuses = [init_bad]
+    s = summarize_pod(p)
+    assert s["init_containers"][0]["waiting_reason"] == "CrashLoopBackOff"
