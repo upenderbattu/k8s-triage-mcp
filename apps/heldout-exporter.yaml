@@ -1,0 +1,16 @@
+# 13 (part 2). Apply only after `nightly` in namespace batch is running. The quota (pods: 2) is then
+# full, so the ReplicaSet can't create the exporter pod. No pod ever exists; the only evidence is a
+# FailedCreate event on the ReplicaSet ("exceeded quota: batch-quota").
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: exporter, namespace: batch }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: exporter } }
+  template:
+    metadata: { labels: { app: exporter } }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'exporter: exporting'; sleep 86400"]

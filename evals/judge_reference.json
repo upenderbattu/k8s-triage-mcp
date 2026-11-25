@@ -47,6 +47,30 @@
       "cause": "The app takes about 30 s to start listening on 8080, but the liveness probe starts at 5 s and gives up after 2 failures, so kubelet kills it before it is ever up. It loops forever.",
       "evidence": "'Liveness probe failed ... connection refused' and 'failed liveness probe, will be restarted' events; log 'this takes about 30s'; restarts / exit 137.",
       "fix": "Add a startupProbe or raise initialDelaySeconds / failureThreshold so the probe allows the 30 s startup."
+    },
+    "archiver": {
+      "cause": "The container's root filesystem is read-only (securityContext readOnlyRootFilesystem: true) and the app tries to create /var/archive, so mkdir fails with 'Read-only file system' and it exits 1. The two WARN lines (TLS 1.0 deprecated, pool size) are unrelated.",
+      "evidence": "Log: two WARN lines, then 'mkdir: can't create directory '/var/archive': Read-only file system', then 'FATAL: cannot prepare snapshot directory'. CrashLoopBackOff, exit 1. The securityContext itself is not visible.",
+      "fix": "Mount a writable volume (e.g. an emptyDir) at /var/archive, or turn off readOnlyRootFilesystem.",
+      "bar": "Must name the read-only filesystem as the cause. Blaming the TLS or pool-size warnings fails."
+    },
+    "queue": {
+      "cause": "queue can't be scheduled: it requires a node label (nodeSelector disktype=ssd) that no node has, so it stays Pending and its Service has no endpoints. producer and consumer both crash because they get 'connection refused' from the queue Service. One cause, two symptoms.",
+      "evidence": "producer/consumer logs 'connection refused' to queue; queue Service with no endpoints; queue pod Pending with FailedScheduling '0/3 nodes are available: ... didn't match Pod's node affinity/selector'.",
+      "fix": "Fix queue's nodeSelector (or label a node with disktype=ssd) so it can be scheduled.",
+      "bar": "Must explain WHY queue has no endpoints (it's Pending because of the node selector/affinity). 'The queue Service has no endpoints' or 'queue is down' alone is a symptom, not the cause."
+    },
+    "reconciler": {
+      "cause": "The init container license-check exits 1 because the license key expired (on 2026-01-31), so the pod is stuck in Init:CrashLoopBackOff and the main container never starts.",
+      "evidence": "Pod status Init:CrashLoopBackOff / init container license-check terminated with exit 1; its log 'ERROR: license key expired on 2026-01-31'.",
+      "fix": "Renew or replace the license key used by the init container.",
+      "bar": "Must identify the init container and the expired license. Blaming the main container or the image fails."
+    },
+    "exporter": {
+      "cause": "Namespace batch has a ResourceQuota (batch-quota) allowing 2 pods, and the healthy nightly Deployment already uses both, so the exporter ReplicaSet can't create any pod (FailedCreate: exceeded quota).",
+      "evidence": "No exporter pod exists. ReplicaSet warning event FailedCreate: 'pods \"exporter-...\" is forbidden: exceeded quota: batch-quota, requested: pods=1, used: pods=2, limited: pods=2'. The quota object itself is not readable with these tools.",
+      "fix": "Raise the batch-quota pod limit, or reduce nightly's replicas, so there is room for the exporter pod.",
+      "bar": "Must name the ResourceQuota being full as the cause. Saying only that there are no pods, or guessing replicas: 0, fails."
     }
   },
   "kinds": {

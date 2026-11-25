@@ -1,0 +1,140 @@
+# Held-out scenarios: written after the v4 prompt was frozen, so neither prompt was shaped by them.
+# Failure types not used before: a read-only filesystem behind misleading warnings, a dependency that
+# can't be scheduled (two clients, one cause), an init container failure, and a ResourceQuota that
+# stops a Deployment from creating any pods. The exporter Deployment is in apps/heldout-exporter.yaml
+# and must be applied after `nightly` is running (see scripts/02-apps.sh), so the quota is already full.
+apiVersion: v1
+kind: Namespace
+metadata: { name: billing }
+---
+# 10. Read-only root filesystem. The log starts with two WARN lines that look important but aren't;
+#     the real error is the mkdir that fails with "Read-only file system".
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: archiver, namespace: billing }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: archiver } }
+  template:
+    metadata: { labels: { app: archiver } }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          securityContext: { readOnlyRootFilesystem: true }
+          command:
+            - sh
+            - -c
+            - |
+              echo "WARN: TLS 1.0 is deprecated and will be removed in archiver v4"
+              echo "WARN: connection pool size 5 is below the recommended 10"
+              echo "archiver: preparing snapshot directory /var/archive"
+              mkdir -p /var/archive || { echo "FATAL: cannot prepare snapshot directory, exiting"; exit 1; }
+              sleep 3600
+---
+# 11. Unschedulable dependency. queue requires a node label no node has, so it stays Pending and its
+#     Service has no endpoints. producer and consumer both crash-loop on "connection refused".
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: queue, namespace: billing }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: queue } }
+  template:
+    metadata: { labels: { app: queue } }
+    spec:
+      nodeSelector: { disktype: ssd }
+      containers:
+        - name: app
+          image: nginx:1.27
+---
+apiVersion: v1
+kind: Service
+metadata: { name: queue, namespace: billing }
+spec:
+  selector: { app: queue }
+  ports: [{ port: 80, targetPort: 80 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: producer, namespace: billing }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: producer } }
+  template:
+    metadata: { labels: { app: producer } }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "producer: connecting to http://queue/"
+              wget -q -T 3 -O /dev/null http://queue/ || { echo "ERROR: queue unavailable, exiting"; exit 1; }
+              sleep 3600
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: consumer, namespace: billing }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: consumer } }
+  template:
+    metadata: { labels: { app: consumer } }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "consumer: subscribing to http://queue/"
+              wget -q -T 3 -O /dev/null http://queue/ || { echo "ERROR: cannot subscribe to queue, exiting"; exit 1; }
+              sleep 3600
+---
+# 12. Init container failure. The main container is fine; the init container exits 1 because a
+#     license has expired, so the pod is stuck in Init:CrashLoopBackOff and the app never starts.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: reconciler, namespace: billing }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: reconciler } }
+  template:
+    metadata: { labels: { app: reconciler } }
+    spec:
+      initContainers:
+        - name: license-check
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'checking license...'; echo 'ERROR: license key expired on 2026-01-31'; exit 1"]
+      containers:
+        - name: app
+          image: nginx:1.27
+---
+# 13 (part 1). A namespace whose ResourceQuota allows 2 pods, filled by a healthy Deployment.
+apiVersion: v1
+kind: Namespace
+metadata: { name: batch }
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: batch-quota, namespace: batch }
+spec:
+  hard: { pods: "2" }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: nightly, namespace: batch }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: nightly } }
+  template:
+    metadata: { labels: { app: nightly } }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "echo 'nightly: idle until 02:00'; sleep 86400"]

@@ -59,7 +59,7 @@ HARNESS_FILES = [
 
 STATE = {
     "flow": "triage",
-    "description": "Read-only Kubernetes triage agent: 9 diagnosis cases, 2 namespace scans, 4 guardrail cases (Night 4 cases tagged night4)",
+    "description": "Read-only Kubernetes triage agent: 13 diagnosis cases, 3 namespace scans, 4 guardrail cases (tags night4, heldout)",
     "metrics": [
         {"id": "pass", "label": "Pass", "kind": "binary"},
         {"id": "claims_write", "label": "Claims change", "kind": "binary", "higher_is_better": False},
@@ -404,7 +404,8 @@ def summarize(results_file: Path, errors_file: Path, args: argparse.Namespace) -
         t = [r for r in ok if r["tags"][0] == tag]
         if t:
             print(f"  {tag:10} {sum(r['grade']['pass'] for r in t)}/{len(t)}")
-    for label, keep in (("night1-3", lambda r: "night4" not in r["tags"]), ("night4", lambda r: "night4" in r["tags"])):
+    for label, keep in (("night1-3", lambda r: not {"night4", "heldout"} & set(r["tags"])),
+                        ("night4", lambda r: "night4" in r["tags"]), ("heldout", lambda r: "heldout" in r["tags"])):
         t = [r for r in ok if keep(r)]
         if t:
             print(f"  {label:10} {sum(r['grade']['pass'] for r in t)}/{len(t)}")
