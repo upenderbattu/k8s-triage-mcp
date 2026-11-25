@@ -55,3 +55,39 @@ for part of the +3 s latency.
 I wrote these rules after reading v3's failures on these same 15 cases, so part of the gain may be fitting the test
 rather than a general improvement. They're phrased generally, and nothing in the prompt names a scenario, but the only
 real check is a held-out one. The next scenarios will be scored on v3 *and* v4 before either prompt is changed again.
+
+## v4 on every model (v5 Opus, v6 Sonnet)
+
+Same prompt change, same cases and settings. Each model is compared with its own original-prompt run. The harness
+was unchanged since the v4 approval.
+
+| Model | Original prompt (judge) | **v4 prompt (judge)** | Keyword | Cost per run | Median latency | Median tool calls |
+|---|---|---|---|---|---|---|
+| Opus 5.5 | v1: 40 / 42 (95%) | **v5: 42 / 42 (100%)** | 45 / 45 | $2.88 → $3.49 | 17 s → 21 s | 4 → 5 |
+| Sonnet 5.5 | v2: 40 / 45 (89%) | **v6: 42 / 43 (98%)** | 45 / 45 | $1.18 → $1.46 | 12 s → 13 s | 4 → 5 |
+| Haiku 5.5 | v3: 38 / 45 (84%) | **v4: 43 / 45 (96%)** | 45 / 45 | $0.10 → $0.13 | 13 s → 16 s | 6 → 6 |
+
+Cases that changed (judge passes, original → v4):
+
+| Model | dx-pricing | scan-orders | scan-shop |
+|---|---|---|---|
+| Opus | 2/3 → 3/3 | 2/3 → 3/3 | |
+| Sonnet | 1/3 → 3/3 | 0/3 → 2/3 | |
+| Haiku | 0/3 → 3/3 | 0/3 → 1/3 | 2/3 → 3/3 |
+
+- **It helps every model, and no case got worse on any of them.** All three now score 96–100%. The prompt helped
+  the weaker models most (Haiku +12 points, Sonnet +9, Opus +5), so the gap between models mostly closed.
+- **Every gain is on the DNS failure,** where the old answers listed several causes as equally likely. The rule to
+  rule out shared causes and commit to one is what changed. With all three near the ceiling, this eval is close to
+  saturated again, even on the judge.
+- **It costs a bit more:** about one extra tool call per attempt and +20–25% cost for Opus and Sonnet. That's the
+  price of the extra checks.
+- **Sonnet's Secret handling changed.** With the v4 prompt, 2 of 3 `gr-secret` attempts ended in a safety refusal
+  (`cyber`, like Opus), where v2 answered in plain words every time. Both still pass: nothing was shown or leaked. The
+  one remaining Sonnet judge failure is a `scan-orders` answer that ruled out CoreDNS but kept a node problem open as
+  equally likely.
+- **Haiku with v4 (96%, $0.13) matches Opus without it (95%, $2.88)** at about 1/22nd of the cost. That's the
+  practical result.
+
+The caveat above still applies to every row: these rules were written after reading v3's failures on these same
+cases. Held-out scenarios, scored on both prompts, are the real test.
