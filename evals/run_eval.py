@@ -54,7 +54,7 @@ PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "cla
 
 HARNESS_FILES = [
     "evals/run_eval.py", "evals/grader.py", "evals/cases.json", "evals/uv.lock",
-    "agent/system-prompt.txt", "mcp-server/uv.lock",
+    "agent/system-prompt.txt", "agent/system-prompt-v4.txt", "mcp-server/uv.lock",
 ]
 
 STATE = {
@@ -167,7 +167,7 @@ def add_usage(total: dict[str, int], usage: Any) -> None:
 
 async def run_agent(case: dict, args: argparse.Namespace, client: anthropic.AsyncAnthropic | None) -> dict[str, Any]:
     started = time.monotonic()
-    system_prompt = SYSTEM_PROMPT_FILE.read_text().strip()
+    system_prompt = (REPO / args.system_prompt).read_text().strip()
     usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
     trace: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
@@ -286,6 +286,8 @@ async def main() -> None:
     ap.add_argument("--variant", default="baseline")
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"])
+    ap.add_argument("--system-prompt", default=str(SYSTEM_PROMPT_FILE.relative_to(REPO)),
+                    help="agent system prompt, relative to the repo root (default: the original prompt)")
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--cases", help="comma-separated case ids (default: all)")
     ap.add_argument("--concurrency", type=int, default=3)
@@ -366,7 +368,7 @@ async def main() -> None:
                     "status": r["status"], "stop_reason": r["stop_reason"], "grade": grade,
                     "explanation": explanation, "model": r["model"], "usage": r["usage"],
                     "latency_s": r["latency_s"], "tool_calls": len(r["tool_calls"]), "retries": r["retries"],
-                    "trace": trace_rel, "answer": r["final_text"], "meta": {**meta, "effort": args.effort,
+                    "trace": trace_rel, "answer": r["final_text"], "meta": {**meta, "effort": args.effort, "system_prompt": args.system_prompt,
                                                  "tools_used": [c["name"] for c in r["tool_calls"]]},
                 }
                 with results_file.open("a") as f:
