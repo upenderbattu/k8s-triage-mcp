@@ -14,3 +14,7 @@ __pycache__/
 .claude/hillclimb/**/.run.lock
 .claude/hillclimb/**/*.bak
 .claude/settings.local.json
+**/.judge.lock
+**/judge-fake.jsonl
+**/judge-calibration-fake.jsonl
+**/judge-calibration-incomplete.jsonl
