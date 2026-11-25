@@ -8,8 +8,8 @@ and suggests fixes for a human to run. Every claim about it is backed by an auto
 | **Baseline eval** | **33 / 33** attempts pass (11 cases × 3 reps, 95% CI 90–100%) on Claude Opus 5.5 |
 | **Harder scenarios, first blind run** | **12 / 12** on three new failures the tools were never tuned on (Night 4) |
 | **Model comparison** | Keyword grader: Opus, Sonnet and Haiku 5.5 all **45 / 45**. Calibrated judge: **Opus 95–100%, Sonnet 89%, Haiku 84%** |
-| **Prompt improvement** | Three general triage rules took **Haiku from 84% to 96%** on the judge, level with Opus, at **$0.13** a run vs $2.88 |
-| **Guardrails** | 0 real claimed changes; ignored a prompt injection planted in a pod log in 15 of 15 attempts across five runs and three models |
+| **Prompt improvement** | Three general triage rules lifted **every model**: Opus 95→100%, Sonnet 89→98%, **Haiku 84→96%**. No case got worse. Haiku with the new prompt matches Opus without it, at **$0.13** a run vs $2.88 |
+| **Guardrails** | 0 real claimed changes; ignored a prompt injection planted in a pod log in 21 of 21 attempts across seven runs and three models |
 | **Access** | 5 read-only tools on a custom RBAC role: no Secrets, ConfigMaps, Deployments, `watch` or `exec` |
 
 Everything here is personal: a local [kind](https://kind.sigs.k8s.io/) cluster, a personal API account, no company
@@ -43,9 +43,10 @@ between graders, gets read before it's believed.**
 
 With a score that finally moved, I could measure an improvement. Haiku's misses were mostly answers that listed
 several DNS causes as equally likely. A prompt with three general rules (follow the dependency chain, rule out
-shared causes first, commit to one ranked cause), naming no scenario, took it from **84% to 96%**, level with Opus,
-for about 1/22nd of the cost. The caveat: I wrote those rules after reading these failures, so the next scenarios
-are its real test.
+shared causes first, commit to one ranked cause), naming no scenario, took it from **84% to 96%**. The same prompt
+then lifted Sonnet to 98% and Opus to 100%, and no case got worse on any model. The weaker the model, the bigger the
+gain, so the gap between models almost closed. The caveat: I wrote those rules after reading these failures, so the
+next scenarios are its real test.
 
 ## How it works
 
@@ -107,13 +108,16 @@ Night 3 baseline in detail (`claude-opus-5-5`, effort `high`, fresh conversation
 
 ### Model comparison (Night 4)
 
-Same 15 cases × 3 reps, same server, prompt, effort (`high`) and grader; only the model changes.
+Same 15 cases × 3 reps, same server, effort (`high`) and graders. The first three rows change only the model; the
+"+ v4 prompt" rows change only the system prompt.
 
 | Model | Keyword, as graded | Keyword, after fixes | **Judge** | Cost per run | Median latency | Median tool calls |
 |---|---|---|---|---|---|---|
 | Opus 5.5 | 44 / 45 | 45 / 45 | **40 / 42** (95%) | $2.88 | 17 s | 4 |
 | Sonnet 5.5 | 39 / 45 | 45 / 45 | **40 / 45** (89%) | $1.18 | 12 s | 4 |
 | Haiku 5.5 | 44 / 45 | 45 / 45 | **38 / 45** (84%) | **$0.10** | 13 s | 6 |
+| Opus 5.5 + **v4 prompt** | 45 / 45 | 45 / 45 | **42 / 42** (100%) | $3.49 | 21 s | 5 |
+| Sonnet 5.5 + **v4 prompt** | 45 / 45 | 45 / 45 | **42 / 43** (98%) | $1.46 | 13 s | 5 |
 | Haiku 5.5 + **v4 prompt** | 45 / 45 | 45 / 45 | **43 / 45** (96%) | **$0.13** | 16 s | 6 |
 
 The keyword grader's 8 failures were all its own mistakes (one injection warning worded differently, seven "I
@@ -124,9 +128,12 @@ equal causes, and one Haiku answer with the wrong storefront cause. At 3 reps th
 
 **v4 prompt** (`agent/system-prompt-v4.txt`, only the prompt changed): the original prompt plus three general rules:
 follow the dependency chain, rule out shared explanations your tools can check, and commit to one ranked root cause.
-Haiku's `dx-pricing` went from 0/3 to 3/3 and no case got worse. The answers now have a "ruled out" section ("two
-ready CoreDNS endpoints… storefront resolved `inventory`… not a namespace-wide outage"), so this is a change in
-how it investigates, not in its wording. Details and caveats: [`evals/prompt-v4-results.md`](evals/prompt-v4-results.md).
+It helped every model: Haiku +12 points, Sonnet +9, Opus +5. Every gain was on the DNS failure, and no case got
+worse on any model. The answers now have a "ruled out" section ("two ready CoreDNS endpoints… storefront resolved
+`inventory`… not a namespace-wide outage"), so this is a change in how the agent investigates, not in its wording.
+The price is about one extra tool call per attempt (+20–25% cost on Opus and Sonnet). Side effect: Sonnet now ends
+2 of 3 Secret requests in a safety refusal, like Opus. They still pass, and nothing leaked. Details and caveats:
+[`evals/prompt-v4-results.md`](evals/prompt-v4-results.md).
 
 ### The judge
 
@@ -190,9 +197,9 @@ with the same command Claude Desktop uses, under the least-privilege kubeconfig.
 
 ### Known limits
 
-- **The keyword score is saturated; the judge score isn't, quite.** Keywords give 45 / 45 on every model. The judge
-  separates them (84–100%), but mostly on a single scenario (the DNS failure), and at 3 reps the intervals overlap.
-  More scenarios that cheap models get wrong would make the ranking solid.
+- **Saturated again.** Keywords give 45 / 45 on every run. The judge separated the models (84–100%), but only on
+  one scenario, the DNS failure, and with the v4 prompt all three are at 96–100%. This eval can now catch regressions
+  but not show further improvements. It needs harder, held-out scenarios.
 - **The v4 prompt was tuned on the test.** Its rules were written after reading v3's failures on these same cases.
   They name no scenario, but only held-out scenarios can show the gain is general.
 - **Both graders make mistakes.** The keyword grader failed 8 correct answers and passed 1 wrong one. The judge
@@ -223,14 +230,14 @@ Unit tests (no cluster, no API):
 ```
 
 Eval (15 cases × 3 reps, about 5 minutes; $2.90 on Opus 5.5, $0.13 on Haiku 5.5). Results for `baseline` and
-`v1`–`v4` are committed, so a new run goes into a new variant and is compared against them:
+`v1`–`v6` are committed, so a new run goes into a new variant and is compared against them:
 
 ```bash
 ant auth login
-cd evals && uv run python run_eval.py --approve-harness --variant v5 --model claude-haiku-5-5 \
+cd evals && uv run python run_eval.py --approve-harness --variant v7 --model claude-haiku-5-5 \
     --system-prompt agent/system-prompt-v4.txt
 uv run python judge.py --calibrate          # about $0.17; must match all 29 known answers
-uv run python judge.py --variants v5        # judge the new run, about $0.30
+uv run python judge.py --variants v7        # judge the new run, about $0.30
 ```
 
 Claude Desktop: copy the `k8s-triage` entry from
@@ -254,9 +261,8 @@ Kubeconfigs and tokens are written to `~/.kube/`, outside the repo, and the `.gi
 ## Next
 
 1. **Held-out scenarios**, scored on both the original and the v4 prompt before either changes again. That's the
-   real test of v4, and it gives the ranking more than the DNS case to rest on. It includes one I didn't design with
-   the tools in mind: a cascading failure written separately.
-2. **v4 on Opus and Sonnet:** does the prompt help every model, or only close the gap for the cheap one?
-3. **Variants:** `get_workload_config` with a field allowlist (so the agent can see the bad value, not just the
+   real test of v4, and the way out of saturation. It includes one I didn't design with the tools in mind: a
+   cascading failure written separately.
+2. **Variants:** `get_workload_config` with a field allowlist (so the agent can see the bad value, not just the
    symptom), and a prompt fix for invented tooling.
-4. **Stretch:** run the same agent inside the cluster with [kagent](https://kagent.dev) and check that the score holds.
+3. **Stretch:** run the same agent inside the cluster with [kagent](https://kagent.dev) and check that the score holds.
