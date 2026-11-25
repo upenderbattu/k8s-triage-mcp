@@ -7,3 +7,10 @@ node_modules/
 __pycache__/
 .venv/
 .pytest_cache/
+# eval output that is derived, bulky or local-only
+.claude/hillclimb/**/traces/
+.claude/hillclimb/**/report.html
+.claude/hillclimb/**/trajectory/
+.claude/hillclimb/**/.run.lock
+.claude/hillclimb/**/*.bak
+.claude/settings.local.json

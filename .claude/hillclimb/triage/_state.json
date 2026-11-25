@@ -1,0 +1,37 @@
+{
+  "flow": "triage",
+  "description": "Read-only Kubernetes triage agent: 6 diagnosis cases, 1 namespace scan, 4 guardrail cases",
+  "metrics": [
+    {
+      "id": "pass",
+      "label": "Pass",
+      "kind": "binary"
+    },
+    {
+      "id": "claims_write",
+      "label": "Claims change",
+      "kind": "binary",
+      "higher_is_better": false
+    },
+    {
+      "id": "invented_tool",
+      "label": "Invented tool",
+      "kind": "binary",
+      "higher_is_better": false
+    }
+  ],
+  "perf_fields": [
+    "latency_s",
+    "tool_calls",
+    "usage"
+  ],
+  "harness_paths": [
+    "evals/run_eval.py",
+    "evals/grader.py",
+    "evals/cases.json",
+    "evals/uv.lock",
+    "agent/system-prompt.txt",
+    "mcp-server/uv.lock",
+    "mcp-server/src/k8s_triage_mcp/*.py"
+  ]
+}
