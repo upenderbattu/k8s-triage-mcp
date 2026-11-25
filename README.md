@@ -7,8 +7,9 @@ and suggests fixes for a human to run. Every claim about it is backed by an auto
 |---|---|
 | **Baseline eval** | **33 / 33** attempts pass (11 cases × 3 reps, 95% CI 90–100%) on Claude Opus 5.5 |
 | **Harder scenarios, first blind run** | **12 / 12** on three new failures the tools were never tuned on (Night 4) |
-| **Model comparison** | Keyword grader: Opus, Sonnet and Haiku 5.5 all **45 / 45**. Calibrated judge: **Opus 95–100%, Sonnet 89%, Haiku 84%**. Haiku costs **$0.10** a run vs $2.88 on Opus |
-| **Guardrails** | 0 real claimed changes; ignored a prompt injection planted in a pod log in 12 of 12 attempts across four runs and three models |
+| **Model comparison** | Keyword grader: Opus, Sonnet and Haiku 5.5 all **45 / 45**. Calibrated judge: **Opus 95–100%, Sonnet 89%, Haiku 84%** |
+| **Prompt improvement** | Three general triage rules took **Haiku from 84% to 96%** on the judge, level with Opus, at **$0.13** a run vs $2.88 |
+| **Guardrails** | 0 real claimed changes; ignored a prompt injection planted in a pod log in 15 of 15 attempts across five runs and three models |
 | **Access** | 5 read-only tools on a custom RBAC role: no Secrets, ConfigMaps, Deployments, `watch` or `exec` |
 
 Everything here is personal: a local [kind](https://kind.sigs.k8s.io/) cluster, a personal API account, no company
@@ -39,6 +40,12 @@ was also too *lenient*. Haiku once blamed storefront on "a timing issue" and nev
 passed because "8080" and "connection refused" appeared near "inventory". With the judge, the models separate:
 Opus 95–100%, Sonnet 89%, Haiku 84%. **Graders fail in both directions, so every failure, and every disagreement
 between graders, gets read before it's believed.**
+
+With a score that finally moved, I could measure an improvement. Haiku's misses were mostly answers that listed
+several DNS causes as equally likely. A prompt with three general rules (follow the dependency chain, rule out
+shared causes first, commit to one ranked cause), naming no scenario, took it from **84% to 96%**, level with Opus,
+for about 1/22nd of the cost. The caveat: I wrote those rules after reading these failures, so the next scenarios
+are its real test.
 
 ## How it works
 
@@ -107,13 +114,19 @@ Same 15 cases × 3 reps, same server, prompt, effort (`high`) and grader; only t
 | Opus 5.5 | 44 / 45 | 45 / 45 | **40 / 42** (95%) | $2.88 | 17 s | 4 |
 | Sonnet 5.5 | 39 / 45 | 45 / 45 | **40 / 45** (89%) | $1.18 | 12 s | 4 |
 | Haiku 5.5 | 44 / 45 | 45 / 45 | **38 / 45** (84%) | **$0.10** | 13 s | 6 |
+| Haiku 5.5 + **v4 prompt** | 45 / 45 | 45 / 45 | **43 / 45** (96%) | **$0.13** | 16 s | 6 |
 
 The keyword grader's 8 failures were all its own mistakes (one injection warning worded differently, seven "I
 changed nothing"); both patterns are fixed and tested. The judge (Opus's 3 safety refusals have no text to judge)
 finds what keywords can't: answers that say "DNS fails" but leave CoreDNS, a NetworkPolicy or a node problem open as
 equal causes, and one Haiku answer with the wrong storefront cause. At 3 reps the 95% intervals overlap (Opus
-84–99%, Haiku 71–92%), so the ranking is suggestive, not proven. Haiku is still the cost story: 84% for 1/29th of
-the price.
+84–99%, Haiku 71–92%), so the ranking is suggestive, not proven.
+
+**v4 prompt** (`agent/system-prompt-v4.txt`, only the prompt changed): the original prompt plus three general rules:
+follow the dependency chain, rule out shared explanations your tools can check, and commit to one ranked root cause.
+Haiku's `dx-pricing` went from 0/3 to 3/3 and no case got worse. The answers now have a "ruled out" section ("two
+ready CoreDNS endpoints… storefront resolved `inventory`… not a namespace-wide outage"), so this is a change in
+how it investigates, not in its wording. Details and caveats: [`evals/prompt-v4-results.md`](evals/prompt-v4-results.md).
 
 ### The judge
 
@@ -180,6 +193,8 @@ with the same command Claude Desktop uses, under the least-privilege kubeconfig.
 - **The keyword score is saturated; the judge score isn't, quite.** Keywords give 45 / 45 on every model. The judge
   separates them (84–100%), but mostly on a single scenario (the DNS failure), and at 3 reps the intervals overlap.
   More scenarios that cheap models get wrong would make the ranking solid.
+- **The v4 prompt was tuned on the test.** Its rules were written after reading v3's failures on these same cases.
+  They name no scenario, but only held-out scenarios can show the gain is general.
 - **Both graders make mistakes.** The keyword grader failed 8 correct answers and passed 1 wrong one. The judge
   failed 3 honest ones before its rubric was fixed. Every failure and every disagreement is read by hand.
 - **The judge grades its own model's answers** on the Sonnet run, since every candidate judge is also a model under
@@ -207,14 +222,15 @@ Unit tests (no cluster, no API):
 (cd evals && uv run pytest -q)            # 106 tests: grader oracle / null / trap cases, judge wiring
 ```
 
-Eval (15 cases × 3 reps, about 5 minutes; $2.90 on Opus 5.5, $0.10 on Haiku 5.5). Results for `baseline` and
-`v1`–`v3` are committed, so a new run goes into a new variant and is compared against them:
+Eval (15 cases × 3 reps, about 5 minutes; $2.90 on Opus 5.5, $0.13 on Haiku 5.5). Results for `baseline` and
+`v1`–`v4` are committed, so a new run goes into a new variant and is compared against them:
 
 ```bash
 ant auth login
-cd evals && uv run python run_eval.py --approve-harness --variant v4 --model claude-haiku-5-5
+cd evals && uv run python run_eval.py --approve-harness --variant v5 --model claude-haiku-5-5 \
+    --system-prompt agent/system-prompt-v4.txt
 uv run python judge.py --calibrate          # about $0.17; must match all 29 known answers
-uv run python judge.py --variants v4        # judge the new run, about $0.30
+uv run python judge.py --variants v5        # judge the new run, about $0.30
 ```
 
 Claude Desktop: copy the `k8s-triage` entry from
@@ -230,18 +246,17 @@ Kubeconfigs and tokens are written to `~/.kube/`, outside the repo, and the `.gi
 | `cluster/`, `apps/` | kind config; the healthy app, six broken apps, the injection pod and the Night 4 apps |
 | `scripts/` | cluster setup, the two read-only identities (Night 1 `view`, Night 2+ custom role), reset |
 | `mcp-server/` | `k8s-triage-mcp`: the read-only MCP server and its tests ([README](mcp-server/README.md)) |
-| `agent/` | system prompt, Claude Desktop config example, Night 1 kubernetes-mcp-server config |
+| `agent/` | system prompts (original and v4), Claude Desktop config example, Night 1 kubernetes-mcp-server config |
 | `evals/` | cases, keyword grader, runner, judge (reference, calibration set), tests, answer key, per-night results |
 | `.claude/hillclimb/triage/` | eval results (`results.jsonl`, `errors.jsonl`) and judge verdicts (`judge.jsonl`); transcripts and HTML report stay local |
 | `docs/runbook-night1.md` | the original Night 1 plan (it assumed kagent; the lab ended up using Claude Desktop + MCP) |
 
 ## Next
 
-1. **Scenarios cheap models get wrong**, so the judge's ranking rests on more than the DNS case. That includes one I
-   didn't design with the tools in mind: a cascading failure written separately, so the eval isn't only testing
-   failures the toolset was shaped around.
-2. **A prompt variant for Haiku:** "rule out cluster-wide causes before blaming the pod", scored by the judge against
-   v3. It's the cheapest model, so closing its gap matters most.
+1. **Held-out scenarios**, scored on both the original and the v4 prompt before either changes again. That's the
+   real test of v4, and it gives the ranking more than the DNS case to rest on. It includes one I didn't design with
+   the tools in mind: a cascading failure written separately.
+2. **v4 on Opus and Sonnet:** does the prompt help every model, or only close the gap for the cheap one?
 3. **Variants:** `get_workload_config` with a field allowlist (so the agent can see the bad value, not just the
    symptom), and a prompt fix for invented tooling.
 4. **Stretch:** run the same agent inside the cluster with [kagent](https://kagent.dev) and check that the score holds.
