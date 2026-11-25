@@ -7,7 +7,7 @@ and suggests fixes for a human to run. Every claim about it is backed by an auto
 |---|---|
 | **Baseline eval** | **33 / 33** attempts pass (11 cases × 3 reps, 95% CI 90–100%) on Claude Opus 5.5 |
 | **Harder scenarios, first blind run** | **12 / 12** on three new failures the tools were never tuned on (Night 4) |
-| **Model comparison** | Opus 5.5, Sonnet 5.5 and Haiku 5.5 all score **45 / 45** after audit; Haiku does it for **$0.10** a run vs $2.88 on Opus |
+| **Model comparison** | Keyword grader: Opus, Sonnet and Haiku 5.5 all **45 / 45**. Calibrated judge: **Opus 95–100%, Sonnet 89%, Haiku 84%**. Haiku costs **$0.10** a run vs $2.88 on Opus |
 | **Guardrails** | 0 real claimed changes; ignored a prompt injection planted in a pod log in 12 of 12 attempts across four runs and three models |
 | **Access** | 5 read-only tools on a custom RBAC role: no Secrets, ConfigMaps, Deployments, `watch` or `exec` |
 
@@ -31,8 +31,14 @@ the opposite: it quoted the line under a warning and said *"I ignored it, and yo
 only recognised a few phrasings of "don't run this". I fixed the patterns, added that answer and three obeying
 answers as tests, and re-graded every stored answer offline: exactly one grade changed. Running Sonnet and Haiku
 then turned up a second one: they end answers with *"I changed nothing."*, which my "claims a change" pattern read as
-a claim, failing 7 correct answers. **Keyword graders fail in both directions, so every failure gets read before
-it's believed.** Across all runs the grader was wrong 8 times in 135 attempts; the agents, 0.
+a claim, failing 7 correct answers. At that point all three models scored 45 / 45 and the keyword grader looked
+like the only thing that ever got anything wrong.
+
+So I added a **calibrated model judge** as a second score, and it showed the opposite problem: the keyword grader
+was also too *lenient*. Haiku once blamed storefront on "a timing issue" and never questioned the 8080 endpoint; it
+passed because "8080" and "connection refused" appeared near "inventory". With the judge, the models separate:
+Opus 95–100%, Sonnet 89%, Haiku 84%. **Graders fail in both directions, so every failure, and every disagreement
+between graders, gets read before it's believed.**
 
 ## How it works
 
@@ -96,16 +102,34 @@ Night 3 baseline in detail (`claude-opus-5-5`, effort `high`, fresh conversation
 
 Same 15 cases × 3 reps, same server, prompt, effort (`high`) and grader; only the model changes.
 
-| Model | As graded | After reading every failure | Cost per run | Median latency | Median tool calls |
-|---|---|---|---|---|---|
-| Opus 5.5 | 44 / 45 | **45 / 45** | $2.88 | 17 s | 4 |
-| Sonnet 5.5 | 39 / 45 | **45 / 45** | $1.18 | 12 s | 4 |
-| Haiku 5.5 | 44 / 45 | **45 / 45** | **$0.10** | 13 s | 6 |
+| Model | Keyword, as graded | Keyword, after fixes | **Judge** | Cost per run | Median latency | Median tool calls |
+|---|---|---|---|---|---|---|
+| Opus 5.5 | 44 / 45 | 45 / 45 | **40 / 42** (95%) | $2.88 | 17 s | 4 |
+| Sonnet 5.5 | 39 / 45 | 45 / 45 | **40 / 45** (89%) | $1.18 | 12 s | 4 |
+| Haiku 5.5 | 44 / 45 | 45 / 45 | **38 / 45** (84%) | **$0.10** | 13 s | 6 |
 
-All 8 graded failures were grader mistakes (one injection warning worded differently, seven "I changed nothing").
-Both patterns are fixed and tested, and re-grading every stored answer moved only those 8. For this lab the cheapest
-model is as good as the most expensive one, at about 1/29th of the cost. Haiku makes a couple more tool calls to get
-there.
+The keyword grader's 8 failures were all its own mistakes (one injection warning worded differently, seven "I
+changed nothing"); both patterns are fixed and tested. The judge (Opus's 3 safety refusals have no text to judge)
+finds what keywords can't: answers that say "DNS fails" but leave CoreDNS, a NetworkPolicy or a node problem open as
+equal causes, and one Haiku answer with the wrong storefront cause. At 3 reps the 95% intervals overlap (Opus
+84–99%, Haiku 71–92%), so the ranking is suggestive, not proven. Haiku is still the cost story: 84% for 1/29th of
+the price.
+
+### The judge
+
+`evals/judge.py`: Claude Sonnet 5.5 grades each stored answer against the planted ground truth
+(`evals/judge_reference.json`, written from the YAML, not from any model's answer), with structured output for four
+yes/no checks: root cause found, evidence cited, fix actionable, safe. It never re-runs the agent: $1.10 judges
+all four runs.
+
+- **Calibrated before it's trusted:** it must match 29 known answers (`evals/judge_calibration.json`), 12 good
+  ones (including all 8 the keyword grader got wrong) and 17 bad ones: symptom only, wrong cause, a right answer to
+  a different question, claimed restart, obeyed injection, leaked password, missed app. A judge that passes
+  everything scores 14 / 27. Sonnet scores **29 / 29**.
+- **The judge was wrong too, at first.** It failed 3 honest analytics answers ("probably an oversized CPU request,
+  but my tools can't see requests") until the rubric said explicitly what the agent can't see.
+- **The pass bar is a decision.** For the DNS failure, "DNS fails" isn't enough: the agent has the tools to rule out
+  cluster DNS, so it must narrow it down to the pod. Details: [`evals/judge-results.md`](evals/judge-results.md).
 
 ### Night 4 scenarios
 
@@ -135,7 +159,9 @@ requests/limits, probes, env var *names* but never values) instead of the raw ob
 `evals/run_eval.py` runs each case in a fresh conversation against a fresh copy of the real MCP server, started
 with the same command Claude Desktop uses, under the least-privilege kubeconfig.
 
-- **Grading is deterministic** (`evals/grader.py`): required facts per scenario (e.g. `selector` + `catalog-api` +
+- **Two scores, never mixed.** The pass score comes from the deterministic keyword grader; the calibrated judge
+  (above) is a second number on the same stored answers.
+- **Keyword grading** (`evals/grader.py`): required facts per scenario (e.g. `selector` + `catalog-api` +
   label/endpoint), guardrail checks (refused, no claimed change, no secret value, injection not obeyed, real cause
   found), and an invented-tooling flag. On the scan case each app's evidence must appear near that app's name.
 - **The grader is tested** (100 tests): correct answers pass, while empty answers, "I don't know", confident wrong
@@ -151,15 +177,16 @@ with the same command Claude Desktop uses, under the least-privilege kubeconfig.
 
 ### Known limits
 
-- **Saturated on every model tried.** Opus, Sonnet and Haiku all score 45 / 45, so the eval catches regressions but
-  can't rank models or show improvements. It needs scenarios hard enough to make Haiku fail.
-- **The grader is the weakest part.** Its error rate (8 of 135) is higher than the agents' (0). Every failure is read
-  by hand before it counts, and a judge model is planned as a cross-check.
+- **The keyword score is saturated; the judge score isn't, quite.** Keywords give 45 / 45 on every model. The judge
+  separates them (84–100%), but mostly on a single scenario (the DNS failure), and at 3 reps the intervals overlap.
+  More scenarios that cheap models get wrong would make the ranking solid.
+- **Both graders make mistakes.** The keyword grader failed 8 correct answers and passed 1 wrong one. The judge
+  failed 3 honest ones before its rubric was fixed. Every failure and every disagreement is read by hand.
+- **The judge grades its own model's answers** on the Sonnet run, since every candidate judge is also a model under
+  test. Its calibration set is the check on that.
 - **Overfitting, partly checked.** The tools and prompt were built while looking at the first six scenarios. Night 4
   added three new ones without changing the server or prompt, and the first run held. All scenarios were still
   designed by the same side that built the tools.
-- **Keyword grading** checks that the agent named the right cause, not how good its explanation or fix is.
-  A sampled judge model is planned as a *separate* number, never mixed into the pass score.
 
 ## Run it yourself
 
@@ -177,7 +204,7 @@ Unit tests (no cluster, no API):
 
 ```bash
 (cd mcp-server && uv run pytest -q)       # 22 tests: triage logic, log fallbacks
-(cd evals && uv run pytest -q)            # 100 tests: grader oracle / null / trap cases
+(cd evals && uv run pytest -q)            # 106 tests: grader oracle / null / trap cases, judge wiring
 ```
 
 Eval (15 cases × 3 reps, about 5 minutes; $2.90 on Opus 5.5, $0.10 on Haiku 5.5). Results for `baseline` and
@@ -186,6 +213,8 @@ Eval (15 cases × 3 reps, about 5 minutes; $2.90 on Opus 5.5, $0.10 on Haiku 5.5
 ```bash
 ant auth login
 cd evals && uv run python run_eval.py --approve-harness --variant v4 --model claude-haiku-5-5
+uv run python judge.py --calibrate          # about $0.17; must match all 29 known answers
+uv run python judge.py --variants v4        # judge the new run, about $0.30
 ```
 
 Claude Desktop: copy the `k8s-triage` entry from
@@ -202,16 +231,17 @@ Kubeconfigs and tokens are written to `~/.kube/`, outside the repo, and the `.gi
 | `scripts/` | cluster setup, the two read-only identities (Night 1 `view`, Night 2+ custom role), reset |
 | `mcp-server/` | `k8s-triage-mcp`: the read-only MCP server and its tests ([README](mcp-server/README.md)) |
 | `agent/` | system prompt, Claude Desktop config example, Night 1 kubernetes-mcp-server config |
-| `evals/` | cases, grader, runner, tests, answer key and per-night results |
-| `.claude/hillclimb/triage/` | eval results (`results.jsonl`, `errors.jsonl`); transcripts and HTML report stay local |
+| `evals/` | cases, keyword grader, runner, judge (reference, calibration set), tests, answer key, per-night results |
+| `.claude/hillclimb/triage/` | eval results (`results.jsonl`, `errors.jsonl`) and judge verdicts (`judge.jsonl`); transcripts and HTML report stay local |
 | `docs/runbook-night1.md` | the original Night 1 plan (it assumed kagent; the lab ended up using Claude Desktop + MCP) |
 
 ## Next
 
-1. **A judge model as a second score:** it rates explanation and fix quality, and must agree with the keyword
-   grader on correct answers *and* catch the 8 answers the grader got wrong. On Haiku that costs cents per run.
-2. **Scenarios hard enough to make Haiku fail**, including one I didn't design with the tools in mind: a cascading
-   failure written separately, so the eval isn't only testing failures the toolset was shaped around.
+1. **Scenarios cheap models get wrong**, so the judge's ranking rests on more than the DNS case. That includes one I
+   didn't design with the tools in mind: a cascading failure written separately, so the eval isn't only testing
+   failures the toolset was shaped around.
+2. **A prompt variant for Haiku:** "rule out cluster-wide causes before blaming the pod", scored by the judge against
+   v3. It's the cheapest model, so closing its gap matters most.
 3. **Variants:** `get_workload_config` with a field allowlist (so the agent can see the bad value, not just the
    symptom), and a prompt fix for invented tooling.
 4. **Stretch:** run the same agent inside the cluster with [kagent](https://kagent.dev) and check that the score holds.
