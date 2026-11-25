@@ -5,11 +5,12 @@ A small, read-only Kubernetes triage MCP server in Python (MCP SDK 2.x, `MCPServ
 | Tool | What it returns |
 |---|---|
 | `list_unhealthy_pods(namespace?)` | Pods that aren't Running+Ready, with waiting/terminated reasons, exit codes, restarts and scheduler messages |
+| `list_services_without_endpoints(namespace?)` | Services with a selector but no ready endpoints, with near-miss pods for typos. It catches Service failures in front of healthy pods |
 | `get_events(namespace, name_prefix?, warnings_only?, limit?)` | Newest-first events; `name_prefix="payments"` covers the Deployment, its ReplicaSets and its pods |
 | `get_logs(namespace, pod, container?, previous?, tail_lines?)` | Log tail (max 200 lines / 64 KiB); falls back to the current container if the previous one is gone |
 | `get_endpoints(namespace, service)` | Selector, ports, ready/not-ready endpoints, matching pods, and near-miss pods for selector typos |
 
-Every tool is annotated `readOnlyHint: true, destructiveHint: false`.
+The two `list_*` tools are for discovery; the other three are for drilling into a problem. Every tool is annotated `readOnlyHint: true, destructiveHint: false`.
 
 ## Guardrails, weakest to strongest
 

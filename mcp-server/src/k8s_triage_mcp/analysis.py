@@ -215,3 +215,40 @@ def diagnose_service(service: Any, slices: list[Any], pods: list[Any]) -> dict[s
         else:
             result["note"] = "No pods match the selector, so the Service has no backends."
     return result
+
+
+def find_services_without_endpoints(
+    services: list[Any], slices: list[Any], pods: list[Any]
+) -> list[dict[str, Any]]:
+    """Services that have a selector but no ready endpoints.
+
+    This is the discovery step for Service-level failures. They are invisible
+    to a pod scan when the pods behind them are healthy (e.g. a selector typo).
+    Services without a selector (manually managed endpoints) and ExternalName
+    Services are skipped. Inputs may span namespaces; matching is per namespace.
+    """
+    slices_by_svc: dict[tuple[str, str], list[Any]] = {}
+    for s in slices:
+        name = (s.metadata.labels or {}).get("kubernetes.io/service-name")
+        if name:
+            slices_by_svc.setdefault((s.metadata.namespace, name), []).append(s)
+
+    pods_by_ns: dict[str, list[Any]] = {}
+    for p in pods:
+        pods_by_ns.setdefault(p.metadata.namespace, []).append(p)
+
+    broken = []
+    for svc in services:
+        if not svc.spec.selector or svc.spec.type == "ExternalName":
+            continue
+        ns, name = svc.metadata.namespace, svc.metadata.name
+        d = diagnose_service(svc, slices_by_svc.get((ns, name), []), pods_by_ns.get(ns, []))
+        if d["ready_endpoints"]:
+            continue
+        broken.append({
+            k: d[k]
+            for k in ("namespace", "service", "selector", "not_ready_endpoints",
+                      "pods_matching_selector", "near_miss_pods", "note")
+            if d.get(k)
+        })
+    return broken

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Least-privilege identity for our own MCP server (mcp-server/).
-# Tighter than the built-in `view` role: only what the 4 tools need.
+# Tighter than the built-in `view` role: only what the tools need.
 # The kubeconfig is written OUTSIDE the repo, to ~/.kube/triage-mcp-readonly.
 set -euo pipefail
 SA=triage-mcp; NS=sre; ROLE=sre-triage-readonly

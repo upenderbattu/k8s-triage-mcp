@@ -4,7 +4,12 @@ from datetime import datetime, timedelta, timezone
 
 from kubernetes import client as k
 
-from k8s_triage_mcp.analysis import diagnose_service, summarize_events, summarize_pod
+from k8s_triage_mcp.analysis import (
+    diagnose_service,
+    find_services_without_endpoints,
+    summarize_events,
+    summarize_pod,
+)
 
 NOW = datetime(2026, 11, 24, 22, 0, tzinfo=timezone.utc)
 
@@ -112,17 +117,19 @@ def test_events_warnings_only_and_limit():
 
 # ---------------------------------------------------------------- services
 
-def service(selector):
+def service(selector, name="catalog", type_="ClusterIP"):
     return k.V1Service(
-        metadata=k.V1ObjectMeta(name="catalog", namespace="shop"),
-        spec=k.V1ServiceSpec(selector=selector, type="ClusterIP",
+        metadata=k.V1ObjectMeta(name=name, namespace="shop"),
+        spec=k.V1ServiceSpec(selector=selector, type=type_,
                              ports=[k.V1ServicePort(port=80, target_port=80, protocol="TCP")]),
     )
 
 
-def slice_(addresses, ready=True):
+def slice_(addresses, ready=True, service_name="catalog"):
     return k.V1EndpointSlice(
-        address_type="IPv4", metadata=k.V1ObjectMeta(name="catalog-x"),
+        address_type="IPv4",
+        metadata=k.V1ObjectMeta(name=f"{service_name}-x", namespace="shop",
+                                labels={"kubernetes.io/service-name": service_name}),
         endpoints=[k.V1Endpoint(addresses=[a], conditions=k.V1EndpointConditions(ready=ready)) for a in addresses],
     )
 
@@ -174,3 +181,28 @@ def test_failed_init_container_is_a_problem():
     p.status.init_container_statuses = [init_bad]
     s = summarize_pod(p)
     assert s["init_containers"][0]["waiting_reason"] == "CrashLoopBackOff"
+
+
+def test_find_services_without_endpoints_flags_only_broken_ones():
+    services = [
+        service({"app": "catalog-api"}, name="catalog"),          # typo -> broken
+        service({"app": "frontend"}, name="frontend"),            # healthy
+        service(None, name="kubernetes"),                         # no selector -> skipped
+        service({"app": "x"}, name="ext", type_="ExternalName"),  # skipped
+    ]
+    slices = [slice_([], service_name="catalog"), slice_(["10.0.0.2"], service_name="frontend")]
+    pods = [pod(name="catalog-1", labels={"app": "catalog"}), pod(name="frontend-1", labels={"app": "frontend"})]
+    out = find_services_without_endpoints(services, slices, pods)
+    assert [s["service"] for s in out] == ["catalog"]
+    assert out[0]["near_miss_pods"][0]["pod"] == "catalog-1"
+    assert "pods_matching_selector" not in out[0]  # empty fields are dropped
+
+
+def test_service_whose_pods_are_not_ready_is_flagged():
+    out = find_services_without_endpoints(
+        [service({"app": "search"}, name="search")],
+        [slice_(["10.0.0.3"], ready=False, service_name="search")],
+        [pod(name="search-1", labels={"app": "search"}, ready=False)],
+    )
+    assert out[0]["pods_matching_selector"] == ["search-1"]
+    assert out[0]["not_ready_endpoints"] == ["10.0.0.3"]
