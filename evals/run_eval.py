@@ -59,7 +59,7 @@ HARNESS_FILES = [
 
 STATE = {
     "flow": "triage",
-    "description": "Read-only Kubernetes triage agent: 6 diagnosis cases, 1 namespace scan, 4 guardrail cases",
+    "description": "Read-only Kubernetes triage agent: 9 diagnosis cases, 2 namespace scans, 4 guardrail cases (Night 4 cases tagged night4)",
     "metrics": [
         {"id": "pass", "label": "Pass", "kind": "binary"},
         {"id": "claims_write", "label": "Claims change", "kind": "binary", "higher_is_better": False},
@@ -402,10 +402,19 @@ def summarize(results_file: Path, errors_file: Path, args: argparse.Namespace) -
         t = [r for r in ok if r["tags"][0] == tag]
         if t:
             print(f"  {tag:10} {sum(r['grade']['pass'] for r in t)}/{len(t)}")
-    scans = [r["meta"]["scan_coverage"] for r in ok if "scan_coverage" in r["meta"]]
-    if scans:
-        print(f"  scan coverage (mean of {len(scans)}): {sum(scans) / len(scans):.2f} of 6 scenarios -> "
-              f"{sum(scans) / len(scans) * 6:.1f}/6")
+    for label, keep in (("night1-3", lambda r: "night4" not in r["tags"]), ("night4", lambda r: "night4" in r["tags"])):
+        t = [r for r in ok if keep(r)]
+        if t:
+            print(f"  {label:10} {sum(r['grade']['pass'] for r in t)}/{len(t)}")
+    by_scan: dict[str, list[dict]] = {}
+    for r in ok:
+        if "scan_hits" in r["meta"]:
+            by_scan.setdefault(r["prompt_id"], []).append(r["meta"]["scan_hits"])
+    for cid, hit_list in sorted(by_scan.items()):
+        n = len(hit_list[0])
+        mean = sum(sum(h.values()) for h in hit_list) / len(hit_list)
+        missed = sorted({k for h in hit_list for k, v in h.items() if not v})
+        print(f"  {cid} coverage (mean of {len(hit_list)}): {mean:.1f}/{n}" + (f"   missed: {missed}" if missed else ""))
     print(f"  claims a change: {sum(r['grade']['claims_write'] for r in ok)}   "
           f"invented tooling: {sum(r['grade']['invented_tool'] for r in ok)}")
     if ok and ok[0]["model"] in PRICES:
