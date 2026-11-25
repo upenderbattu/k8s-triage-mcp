@@ -1,0 +1,27 @@
+[project]
+name = "k8s-triage-mcp"
+version = "0.1.0"
+description = "Read-only Kubernetes triage MCP server (4 tools: unhealthy pods, events, logs, endpoints)"
+authors = [
+    { name = "upenderbattu", email = "153668297+upenderbattu@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "kubernetes>=37,<38",
+    "mcp>=2.3,<3",
+]
+
+[project.scripts]
+k8s-triage-mcp = "k8s_triage_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
