@@ -1,0 +1,15 @@
+# Config for kubernetes-mcp-server >= 0.1 (runtime settings moved from CLI flags to TOML).
+# Layers of protection, weakest to strongest:
+#   1. read_only = true      -> server hides/refuses write tools (best effort)
+#   2. denied_resources      -> server's own client refuses Secret requests (best effort)
+#   3. RBAC (`view` role)    -> the API server refuses writes and Secrets. This is the real guardrail.
+# The kubeconfig is passed via the KUBECONFIG env var (see claude_desktop_config.example.json),
+# so no paths or credentials live in this file.
+
+read_only = true
+toolsets = ["core"]
+
+[[denied_resources]]
+group = ""
+version = "v1"
+kind = "Secret"

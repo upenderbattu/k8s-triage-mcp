@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "kubernetes": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": [
+        "-y", "kubernetes-mcp-server@0.1.3",
+        "--config", "/Users/YOU/git/sre-agent-lab/agent/kubernetes-mcp-server.toml"
+      ],
+      "env": {
+        "KUBECONFIG": "/Users/YOU/.kube/sre-agent-readonly",
+        "PATH": "/opt/homebrew/bin:/usr/bin:/bin"
+      }
+    }
+  }
+}
