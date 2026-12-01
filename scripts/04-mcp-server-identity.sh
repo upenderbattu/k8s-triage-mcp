@@ -2,9 +2,17 @@
 # Least-privilege identity for our own MCP server (mcp-server/).
 # Tighter than the built-in `view` role: only what the tools need.
 # The kubeconfig is written OUTSIDE the repo, to ~/.kube/triage-mcp-readonly.
+# Works on any cluster: it uses your current kubectl context, which needs rights to create a
+# namespace, a ServiceAccount, a ClusterRole and a ClusterRoleBinding.
+#   TOKEN_TTL=8h       token lifetime (default 24h; the API server may cap it)
+#   CHECK_NS=default   namespace used for the permission checks (default: shop, or default if it doesn't exist)
 set -euo pipefail
 SA=triage-mcp; NS=sre; ROLE=sre-triage-readonly
 KCFG=~/.kube/triage-mcp-readonly
+TOKEN_TTL=${TOKEN_TTL:-24h}
+if [ -z "${CHECK_NS:-}" ]; then
+  kubectl get namespace shop >/dev/null 2>&1 && CHECK_NS=shop || CHECK_NS=default
+fi
 AS="system:serviceaccount:$NS:$SA"
 
 kubectl create namespace $NS --dry-run=client -o yaml | kubectl apply -f -
@@ -35,7 +43,7 @@ subjects: [{ kind: ServiceAccount, name: $SA, namespace: $NS }]
 YAML
 
 check() {  # check <expected yes|no> <verb> <resource>
-  got=$(kubectl auth can-i "$2" "$3" --as="$AS" -n shop 2>/dev/null || true)
+  got=$(kubectl auth can-i "$2" "$3" --as="$AS" -n "$CHECK_NS" 2>/dev/null || true)
   [ "$got" = "$1" ] && mark=OK || mark=FAIL
   printf '  %-4s %-6s %-26s -> %-3s (want %s)\n' "$mark" "$2" "$3" "$got" "$1"
 }
@@ -52,7 +60,7 @@ check no  list configmaps
 check no  list deployments.apps
 check no  watch pods
 
-TOKEN=$(kubectl create token $SA -n $NS --duration=24h)
+TOKEN=$(kubectl create token $SA -n $NS --duration="$TOKEN_TTL")
 SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 CA=$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
 mkdir -p ~/.kube
@@ -66,5 +74,5 @@ contexts: [{name: $SA, context: {cluster: sre-lab, user: $SA}}]
 current-context: $SA
 KUBECONFIG
 )
-echo "--- wrote $KCFG (token valid 24h; re-run this script to refresh)"
-KUBECONFIG=$KCFG kubectl get pods -n shop --no-headers | wc -l | xargs echo "  pods visible in shop:"
+echo "--- wrote $KCFG (token valid $TOKEN_TTL; re-run this script to refresh)"
+KUBECONFIG=$KCFG kubectl get pods -A --no-headers | wc -l | xargs echo "  pods visible cluster-wide:"
