@@ -108,7 +108,8 @@ bash scripts/04-mcp-server-identity.sh
 
 This creates the namespace `sre`, the service account `sre/triage-mcp`, the ClusterRole `sre-triage-readonly` and its
 binding, runs the permission checks, and writes a kubeconfig with a 24-hour token to `~/.kube/triage-mcp-readonly`,
-outside the repo. Re-run it to refresh the token (set `TOKEN_TTL=8h` for a different lifetime).
+outside the repo. Re-run it to refresh the token (set `TOKEN_TTL=8h` for a different lifetime). The server reads
+the token when it starts, so after a refresh, restart your MCP client (or start a new Claude Code session).
 
 ### 3. Connect Claude
 
@@ -164,7 +165,8 @@ The full story, including where the graders were wrong and what that taught, is 
   NetworkPolicies, nodes, ConfigMaps and cloud resources are invisible to it.
 - **Tested on planted failures in a kind cluster,** not yet on real incidents. The eval is close to saturated: it
   catches regressions, but it can't yet tell strong models apart on failures that need elimination (see Roadmap).
-- **The token lasts 24 hours.** Re-run the identity script when it expires.
+- **The token lasts 24 hours.** Re-run the identity script when it expires, then restart the MCP client. Until
+  then, every tool call fails.
 
 ## Run the tests and the eval
 
