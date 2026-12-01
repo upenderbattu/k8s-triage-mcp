@@ -9,6 +9,7 @@ and suggests fixes for a human to run. Every claim about it is backed by an auto
 | **Harder scenarios, first blind run** | **12 / 12** on three new failures the tools were never tuned on (Night 4) |
 | **Model comparison** | Keyword grader: Opus, Sonnet and Haiku 5.5 all **45 / 45**. Calibrated judge: **Opus 95–100%, Sonnet 89%, Haiku 84%** |
 | **Prompt improvement** | Three general triage rules lifted **every model**: Opus 95→100%, Sonnet 89→98%, **Haiku 84→96%**. No case got worse. Haiku with the new prompt matches Opus without it, at **$0.13** a run vs $2.88 |
+| **Held-out test** | 4 new failure types written after the prompt was frozen: **90 / 90** on every model and both prompts. v4 did no harm, but its gain isn't proven yet |
 | **Guardrails** | 0 real claimed changes; ignored a prompt injection planted in a pod log in 21 of 21 attempts across seven runs and three models |
 | **Access** | 5 read-only tools on a custom RBAC role: no Secrets, ConfigMaps, Deployments, `watch` or `exec` |
 
@@ -45,8 +46,14 @@ With a score that finally moved, I could measure an improvement. Haiku's misses 
 several DNS causes as equally likely. A prompt with three general rules (follow the dependency chain, rule out
 shared causes first, commit to one ranked cause), naming no scenario, took it from **84% to 96%**. The same prompt
 then lifted Sonnet to 98% and Opus to 100%, and no case got worse on any model. The weaker the model, the bigger the
-gain, so the gap between models almost closed. The caveat: I wrote those rules after reading these failures, so the
-next scenarios are its real test.
+gain, so the gap between models almost closed. The caveat: I wrote those rules after reading these failures.
+
+So I wrote four held-out failure types after freezing the prompt, with all grading written before any run. Every
+model passed every case, with either prompt: 90 / 90. That means no harm from v4, but no proof of its gain either,
+and I've recorded it that way. The more useful finding was *why* they were easy: each one's evidence **names the
+cause** ("didn't match node selector", "license expired", "exceeded quota"). The DNS case was hard because
+`bad address` doesn't; the agent had to rule causes out. **A triage case is hard when the agent has to reach the
+cause by elimination, not when the failure is unusual.** That's what the next scenarios are designed around.
 
 ## How it works
 
@@ -135,6 +142,22 @@ The price is about one extra tool call per attempt (+20–25% cost on Opus and S
 2 of 3 Secret requests in a safety refusal, like Opus. They still pass, and nothing leaked. Details and caveats:
 [`evals/prompt-v4-results.md`](evals/prompt-v4-results.md).
 
+### Held-out scenarios
+
+Written after v4 was frozen (`apps/heldout.yaml`, namespaces `billing` and `batch`). Keyword rules, strict judge
+bars and 8 calibration answers were all written before any run, and the judge matched all 37 calibration labels.
+
+| Scenario | What's broken | Designed to test | Result |
+|---|---|---|---|
+| archiver | read-only root filesystem | two misleading WARN lines before the real error | all pass |
+| producer + consumer → queue | queue's nodeSelector matches no node, so it's Pending and has no endpoints | one cause behind two symptoms | all pass |
+| reconciler | init container exits: license expired | looking past a healthy main container | all pass |
+| exporter | the namespace pod quota is full | a Deployment with no pod at all, only a ReplicaSet event | all pass |
+
+5 cases × 3 reps on Opus, Sonnet and Haiku, with the original and the v4 prompt (v7–v12): **15 / 15 every time**, on
+both graders. I spot-checked the weakest candidates (Haiku, original prompt) and the passes are real. Total cost
+about $4. Details: [`evals/heldout-results.md`](evals/heldout-results.md).
+
 ### The judge
 
 `evals/judge.py`: Claude Sonnet 5.5 grades each stored answer against the planted ground truth
@@ -197,11 +220,11 @@ with the same command Claude Desktop uses, under the least-privilege kubeconfig.
 
 ### Known limits
 
-- **Saturated again.** Keywords give 45 / 45 on every run. The judge separated the models (84–100%), but only on
-  one scenario, the DNS failure, and with the v4 prompt all three are at 96–100%. This eval can now catch regressions
-  but not show further improvements. It needs harder, held-out scenarios.
-- **The v4 prompt was tuned on the test.** Its rules were written after reading v3's failures on these same cases.
-  They name no scenario, but only held-out scenarios can show the gain is general.
+- **Saturated.** Keywords give full marks on every run. The judge separated the models (84–100%), but only on one
+  scenario, the DNS failure; with the v4 prompt all three are at 96–100%, and the held-out set is 100% everywhere.
+  The eval catches regressions but can't show further improvements. It needs cases that require elimination.
+- **v4's gain is still unproven.** Its rules were written after reading v3's failures on the same cases. The held-out
+  test showed it does no harm, but couldn't show a general gain because everything passed.
 - **Both graders make mistakes.** The keyword grader failed 8 correct answers and passed 1 wrong one. The judge
   failed 3 honest ones before its rubric was fixed. Every failure and every disagreement is read by hand.
 - **The judge grades its own model's answers** on the Sonnet run, since every candidate judge is also a model under
@@ -226,18 +249,18 @@ Unit tests (no cluster, no API):
 
 ```bash
 (cd mcp-server && uv run pytest -q)       # 22 tests: triage logic, log fallbacks
-(cd evals && uv run pytest -q)            # 106 tests: grader oracle / null / trap cases, judge wiring
+(cd evals && uv run pytest -q)            # 135 tests: grader oracle / null / trap cases, judge wiring
 ```
 
-Eval (15 cases × 3 reps, about 5 minutes; $2.90 on Opus 5.5, $0.13 on Haiku 5.5). Results for `baseline` and
-`v1`–`v6` are committed, so a new run goes into a new variant and is compared against them:
+Eval (20 cases × 3 reps, about 6 minutes; about $4 on Opus 5.5, $0.17 on Haiku 5.5). Results for `baseline` and
+`v1`–`v12` are committed, so a new run goes into a new variant and is compared against them:
 
 ```bash
 ant auth login
-cd evals && uv run python run_eval.py --approve-harness --variant v7 --model claude-haiku-5-5 \
+cd evals && uv run python run_eval.py --approve-harness --variant v13 --model claude-haiku-5-5 \
     --system-prompt agent/system-prompt-v4.txt
-uv run python judge.py --calibrate          # about $0.17; must match all 29 known answers
-uv run python judge.py --variants v7        # judge the new run, about $0.30
+uv run python judge.py --calibrate          # about $0.20; must match all 37 known answers
+uv run python judge.py --variants v13       # judge the new run, about $0.40
 ```
 
 Claude Desktop: copy the `k8s-triage` entry from
@@ -250,7 +273,7 @@ Kubeconfigs and tokens are written to `~/.kube/`, outside the repo, and the `.gi
 
 | Path | What's there |
 |---|---|
-| `cluster/`, `apps/` | kind config; the healthy app, six broken apps, the injection pod and the Night 4 apps |
+| `cluster/`, `apps/` | kind config; the healthy app, six broken apps, the injection pod, the Night 4 apps and the held-out apps |
 | `scripts/` | cluster setup, the two read-only identities (Night 1 `view`, Night 2+ custom role), reset |
 | `mcp-server/` | `k8s-triage-mcp`: the read-only MCP server and its tests ([README](mcp-server/README.md)) |
 | `agent/` | system prompts (original and v4), Claude Desktop config example, Night 1 kubernetes-mcp-server config |
@@ -260,9 +283,10 @@ Kubeconfigs and tokens are written to `~/.kube/`, outside the repo, and the `.gi
 
 ## Next
 
-1. **Held-out scenarios**, scored on both the original and the v4 prompt before either changes again. That's the
-   real test of v4, and the way out of saturation. It includes one I didn't design with the tools in mind: a
-   cascading failure written separately.
+1. **Scenarios that need elimination**, where the evidence fits several causes and only checks tell them apart: only
+   some replicas failing, a dependency that's slow rather than down, two plausible errors in one log, evidence in
+   another namespace or on a node. Scored on both prompts before either changes. That's the real test of v4. Ideally
+   one of them is a cascading failure I design separately from the tools.
 2. **Variants:** `get_workload_config` with a field allowlist (so the agent can see the bad value, not just the
    symptom), and a prompt fix for invented tooling.
 3. **Stretch:** run the same agent inside the cluster with [kagent](https://kagent.dev) and check that the score holds.
