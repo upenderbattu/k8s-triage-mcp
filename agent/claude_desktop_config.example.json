@@ -6,7 +6,7 @@
         "-y",
         "kubernetes-mcp-server@0.1.3",
         "--config",
-        "/Users/YOU/git/sre-agent-lab/agent/kubernetes-mcp-server.toml"
+        "/Users/YOU/git/k8s-triage-mcp/agent/kubernetes-mcp-server.toml"
       ],
       "env": {
         "KUBECONFIG": "/Users/YOU/.kube/sre-agent-readonly",
@@ -19,7 +19,7 @@
         "run",
         "--quiet",
         "--directory",
-        "/Users/YOU/git/sre-agent-lab/mcp-server",
+        "/Users/YOU/git/k8s-triage-mcp/mcp-server",
         "k8s-triage-mcp"
       ],
       "env": {

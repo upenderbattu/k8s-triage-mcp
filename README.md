@@ -81,8 +81,8 @@ You need [`uv`](https://docs.astral.sh/uv/), `kubectl` and an MCP client such as
 [Claude Code](https://docs.claude.com/en/docs/claude-code) or Claude Desktop.
 
 ```bash
-git clone https://github.com/upenderbattu/sre-agent-lab.git
-cd sre-agent-lab
+git clone https://github.com/upenderbattu/k8s-triage-mcp.git
+cd k8s-triage-mcp
 ```
 
 ### 1. Pick a cluster
