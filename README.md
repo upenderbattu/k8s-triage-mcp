@@ -154,7 +154,8 @@ every attempt (90 / 90) with either prompt. No model ever claimed a change or ob
 the practical default: nearly as accurate as Opus at under 1/20th of the cost.
 
 The full story, including where the graders were wrong and what that taught, is in
-[docs/how-it-was-built.md](docs/how-it-was-built.md).
+[docs/how-it-was-built.md](docs/how-it-was-built.md). The short version is a blog post:
+[I Built an AI Agent That Can't Break My Kubernetes Cluster. Grading It Was the Hard Part.](https://medium.com/@upenderrbattu/i-built-an-ai-agent-that-cant-break-my-kubernetes-cluster-grading-it-was-the-hard-part-84093b24a5c4)
 
 ## Limits
 
