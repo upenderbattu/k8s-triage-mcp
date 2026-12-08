@@ -252,3 +252,253 @@ def find_services_without_endpoints(
             if d.get(k)
         })
     return broken
+
+
+# ---------------------------------------------------------------- network policies
+
+MAX_LISTED_PODS = 20
+# Namespaces carry this label automatically (Kubernetes 1.22+), so a namespaceSelector on it
+# can be evaluated without reading Namespace objects.
+NS_NAME_LABEL = "kubernetes.io/metadata.name"
+
+
+def _label_selector_matches(sel: Any, labels: dict[str, str] | None) -> bool:
+    """Kubernetes LabelSelector semantics. An empty selector matches everything."""
+    labels = labels or {}
+    if not _matches(dict(sel.match_labels or {}), labels):
+        return False
+    for req in sel.match_expressions or []:
+        has, val, values = req.key in labels, labels.get(req.key), req.values or []
+        ok = {
+            "In": has and val in values,
+            "NotIn": not has or val not in values,
+            "Exists": has,
+            "DoesNotExist": not has,
+        }.get(req.operator, False)
+        if not ok:
+            return False
+    return True
+
+
+def _render_selector(sel: Any) -> str:
+    parts = [f"{k}={v}" for k, v in sorted((sel.match_labels or {}).items())]
+    for req in sel.match_expressions or []:
+        op = req.operator
+        if op == "Exists":
+            parts.append(req.key)
+        elif op == "DoesNotExist":
+            parts.append(f"!{req.key}")
+        else:
+            parts.append(f"{req.key} {op.lower()} ({','.join(req.values or [])})")
+    return ",".join(parts) or "(all)"
+
+
+def _render_ports(ports: list[Any] | None) -> list[str] | str:
+    if not ports:
+        return "all"
+    out = []
+    for p in ports:
+        proto = p.protocol or "TCP"
+        if p.port is None:
+            out.append(f"{proto}/all")
+        elif p.end_port:
+            out.append(f"{proto}/{p.port}-{p.end_port}")
+        else:
+            out.append(f"{proto}/{p.port}")
+    return out
+
+
+def _policy_types(spec: Any) -> list[str]:
+    if spec.policy_types:
+        return list(spec.policy_types)
+    # API default: Ingress always, Egress only if egress rules are present.
+    return ["Ingress", "Egress"] if spec.egress else ["Ingress"]
+
+
+def _near_miss_for_selector(sel: Any, pods: list[Any]) -> list[dict[str, Any]]:
+    """Pods that almost match a matchLabels selector: same value under another key, or a similar value."""
+    wanted = dict(sel.match_labels or {})
+    near: list[tuple[float, dict[str, Any]]] = []
+    for p in pods:
+        labels = p.metadata.labels or {}
+        hints, score = [], 1.0
+        for k, v in wanted.items():
+            if labels.get(k) == v:
+                continue
+            if k in labels and (s := SequenceMatcher(None, v, labels[k]).ratio()) >= NEAR_MISS_MIN_SIMILARITY:
+                hints.append(f"has {k}={labels[k]}")
+                score = min(score, s)
+                continue
+            other = sorted(k2 for k2, v2 in labels.items() if v2 == v)
+            if other:
+                hints.append(f"has {other[0]}={v} (selector wants {k}={v})")
+                score = min(score, 0.9)
+                continue
+            hints = []
+            break
+        if hints:
+            near.append((score, {"pod": p.metadata.name, "differences": hints}))
+    near.sort(key=lambda item: item[0], reverse=True)
+    return [entry for _, entry in near[:3]]
+
+
+def _summarize_peer(peer: Any, pods: list[Any], namespace: str) -> tuple[dict[str, Any], bool, Any]:
+    """Return (summary, matches_no_pod, pod_selector_if_same_namespace)."""
+    if peer.ip_block:
+        out: dict[str, Any] = {"ip_block": peer.ip_block.cidr}
+        if peer.ip_block._except:
+            out["except"] = list(peer.ip_block._except)
+        return out, False, None
+    pod_sel, ns_sel = peer.pod_selector, peer.namespace_selector
+    out = {
+        "pods": _render_selector(pod_sel) if pod_sel else "(all)",
+        "namespaces": _render_selector(ns_sel) if ns_sel else f"{namespace} (same)",
+    }
+    if ns_sel is None:  # same namespace: we can check the selector against real pods
+        matched = [p.metadata.name for p in pods if pod_sel is None or _label_selector_matches(pod_sel, p.metadata.labels)]
+        out["matching_pods"] = matched[:MAX_LISTED_PODS]
+        return out, not matched, pod_sel
+    out["note"] = "other namespaces' pods are not checked"
+    return out, False, None
+
+
+def _summarize_rules(
+    rules: list[Any] | None, direction: str, pods: list[Any], namespace: str, policy: str, warnings: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    key = "from" if direction == "ingress" else "to"
+    out = []
+    for i, rule in enumerate(rules or [], start=1):
+        peers = rule._from if direction == "ingress" else rule.to
+        entry: dict[str, Any] = {"ports": _render_ports(rule.ports)}
+        if not peers:
+            entry[key] = "any"
+        else:
+            entry[key] = []
+            for peer in peers:
+                summary, empty, sel = _summarize_peer(peer, pods, namespace)
+                entry[key].append(summary)
+                if empty:
+                    summary["matches_no_pod"] = True
+                    warning: dict[str, Any] = {
+                        "policy": policy,
+                        "problem": f"{direction} rule {i} allows pods {summary['pods']} in {namespace}, "
+                                   "but no pod in the namespace has those labels",
+                    }
+                    if sel is not None and (near := _near_miss_for_selector(sel, pods)):
+                        warning["near_miss_pods"] = near
+                    warnings.append(warning)
+        out.append(entry)
+    return out
+
+
+def summarize_network_policy(np: Any, pods: list[Any], warnings: list[dict[str, Any]]) -> dict[str, Any]:
+    spec, name, ns = np.spec, np.metadata.name, np.metadata.namespace
+    types = _policy_types(spec)
+    selected = [p.metadata.name for p in pods if _label_selector_matches(spec.pod_selector, p.metadata.labels)]
+    out: dict[str, Any] = {
+        "name": name,
+        "pod_selector": _render_selector(spec.pod_selector),
+        "selected_pods": selected[:MAX_LISTED_PODS],
+        "policy_types": types,
+    }
+    if len(selected) > MAX_LISTED_PODS:
+        out["selected_pod_count"] = len(selected)
+    if not selected:
+        warnings.append({"policy": name, "problem": f"podSelector {out['pod_selector']} selects no pod in {ns}"})
+    for direction in ("ingress", "egress"):
+        if direction.capitalize() not in types:
+            continue
+        rules = getattr(spec, direction)
+        out[direction] = _summarize_rules(rules, direction, pods, ns, name, warnings)
+        if not rules:
+            out[f"{direction}_note"] = f"no {direction} rules: all {direction} to the selected pods is denied"
+    return out
+
+
+def _peer_admits(peer: Any, pod: Any, namespace: str) -> bool | None:
+    """Does this peer admit `pod` (in `namespace`)? None = can't tell without reading Namespaces."""
+    if peer.ip_block:
+        return None  # depends on pod IPs and CNI; not evaluated
+    if peer.pod_selector and not _label_selector_matches(peer.pod_selector, pod.metadata.labels):
+        return False
+    if peer.namespace_selector is None:
+        return True
+    ns_sel = peer.namespace_selector
+    if _label_selector_matches(ns_sel, {NS_NAME_LABEL: namespace}):
+        return True
+    keys = set(ns_sel.match_labels or {}) | {r.key for r in ns_sel.match_expressions or []}
+    # A selector on the name label alone is decided by the name; other labels we can't see.
+    return False if keys == {NS_NAME_LABEL} else None
+
+
+def analyze_network_policies(
+    namespace: str, policies: list[Any], pods: list[Any], pod_name: str | None = None
+) -> dict[str, Any]:
+    """Summarize a namespace's NetworkPolicies; with pod_name, focus on that pod.
+
+    Same-namespace pod selectors are checked against the namespace's pods, so a
+    selector that matches nothing (a label typo) is flagged with near-miss pods.
+    Selectors on other namespaces are shown but not evaluated: that would need
+    Namespace and cross-namespace pod reads this identity doesn't have.
+    """
+    warnings: list[dict[str, Any]] = []
+    summaries = [summarize_network_policy(np, pods, warnings) for np in sorted(policies, key=lambda n: n.metadata.name)]
+    result: dict[str, Any] = {"namespace": namespace, "policy_count": len(summaries)}
+    if not summaries:
+        result["note"] = "No NetworkPolicies in this namespace: all traffic to and from its pods is allowed."
+
+    if pod_name is None:
+        result["policies"] = summaries
+        result["warnings"] = warnings
+        return result
+
+    pod = next(p for p in pods if p.metadata.name == pod_name)
+    by_name = {s["name"]: s for s in summaries}
+    ordered = sorted(policies, key=lambda n: n.metadata.name)
+    selecting_names = {n.metadata.name for n in ordered if _label_selector_matches(n.spec.pod_selector, pod.metadata.labels)}
+    selecting = [by_name[n] for n in by_name if n in selecting_names]
+    ingress_iso = any("Ingress" in s["policy_types"] for s in selecting)
+    egress_iso = any("Egress" in s["policy_types"] for s in selecting)
+
+    # Policies that guard OTHER pods: does their ingress let this pod in?
+    as_peer = []
+    for np in ordered:
+        s = by_name[np.metadata.name]
+        if s["name"] in selecting_names or "Ingress" not in s["policy_types"] or not s["selected_pods"]:
+            continue
+        allowed_ports: list[Any] = []
+        verdict: bool | None = False
+        for rule in np.spec.ingress or []:
+            if not rule._from:
+                answer: bool | None = True
+            else:
+                answers = [_peer_admits(peer, pod, namespace) for peer in rule._from]
+                answer = True if True in answers else (None if None in answers else False)
+            if answer:
+                ports = _render_ports(rule.ports)
+                allowed_ports += [ports] if isinstance(ports, str) else ports
+                verdict = True
+            elif answer is None and verdict is False:
+                verdict = None
+        entry: dict[str, Any] = {
+            "policy": s["name"],
+            "guards_pods": s["selected_pods"],
+            "admits_this_pod": "unknown (namespace or IP selector)" if verdict is None else verdict,
+        }
+        if verdict:
+            entry["ports"] = "all" if "all" in allowed_ports else sorted(set(allowed_ports))
+        as_peer.append(entry)
+
+    result.update({
+        "pod": pod_name,
+        "pod_labels": dict(pod.metadata.labels or {}),
+        "ingress_isolated": ingress_iso,
+        "egress_isolated": egress_iso,
+        "selected_by": selecting,
+        "ingress_to_other_pods": as_peer,
+        "warnings": warnings,
+    })
+    if not selecting:
+        result["note"] = ("No policy selects this pod, so its own ingress and egress are unrestricted. "
+                          "Policies guarding other pods can still refuse its connections: see ingress_to_other_pods.")
+    return result

@@ -1,7 +1,7 @@
 [project]
 name = "k8s-triage-mcp"
 version = "0.1.0"
-description = "Read-only Kubernetes triage MCP server (5 tools: unhealthy pods, broken services, events, logs, endpoints)"
+description = "Read-only Kubernetes triage MCP server (6 tools: unhealthy pods, broken services, events, logs, endpoints, network policies)"
 authors = [
     { name = "upenderbattu", email = "153668297+upenderbattu@users.noreply.github.com" }
 ]

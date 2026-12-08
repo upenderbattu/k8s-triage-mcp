@@ -33,6 +33,9 @@ rules:
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -45,7 +48,7 @@ YAML
 check() {  # check <expected yes|no> <verb> <resource>
   got=$(kubectl auth can-i "$2" "$3" --as="$AS" -n "$CHECK_NS" 2>/dev/null || true)
   [ "$got" = "$1" ] && mark=OK || mark=FAIL
-  printf '  %-4s %-6s %-26s -> %-3s (want %s)\n' "$mark" "$2" "$3" "$got" "$1"
+  printf '  %-4s %-6s %-41s -> %-3s (want %s)\n' "$mark" "$2" "$3" "$got" "$1"
 }
 echo "--- permission checks for $AS:"
 check yes list pods
@@ -53,12 +56,15 @@ check yes get  pods/log
 check yes list events
 check yes get  services
 check yes list endpointslices.discovery.k8s.io
+check yes list networkpolicies.networking.k8s.io
 check no  delete pods
 check no  create pods/exec
 check no  get  secrets
 check no  list configmaps
 check no  list deployments.apps
 check no  watch pods
+check no  create networkpolicies.networking.k8s.io
+check no  delete networkpolicies.networking.k8s.io
 
 TOKEN=$(kubectl create token $SA -n $NS --duration="$TOKEN_TTL")
 SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
